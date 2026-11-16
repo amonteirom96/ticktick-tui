@@ -1574,7 +1574,6 @@ impl App {
                 _ if days != 0 => self.cal += chrono::Duration::days(days),
                 K::Char('H') => self.cal = self.cal - chrono::Months::new(1),
                 K::Char('L') => self.cal = self.cal + chrono::Months::new(1),
-                K::Char(' ') => self.marked = (self.marked != Some(self.cal)).then_some(self.cal),
                 // pick 0 = keep reminders as they are; i > 0 = REMIND[i - 1].
                 K::Char('r') => self.pick = (self.pick + 1) % (REMIND.len() + 1),
                 K::Char(c @ '0'..='9') if self.input.len() < 4 => self.input.push(c),
@@ -1583,7 +1582,10 @@ impl App {
                     self.input.clear();
                     return self.submit();
                 }
-                K::Enter => {
+                K::Char(' ') | K::Enter => {
+                    if key.code == K::Char(' ') {
+                        self.marked = Some(self.cal);
+                    }
                     let day = self.marked.unwrap_or(self.cal).format("%Y-%m-%d");
                     self.input = format!("{day} {}", due_time(&self.input));
                     return self.submit();
@@ -3982,7 +3984,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
             " POMODORO  focus break long-break (min) · Enter save · Esc cancel".into()
         }
         Mode::Due => {
-            " DUE  hjkl day · H/L month · Space select · 0-9 time · r reminder · x clear date · Enter save · Esc cancel".into()
+            " DUE  hjkl day · H/L month · 0-9 time · r reminder · x clear date · Space / Enter save · Esc cancel".into()
         }
         Mode::Remind => {
             " REMINDERS  j/k select · Space toggle · Enter save · Esc cancel".into()
@@ -4560,7 +4562,7 @@ mod tests {
         let tomorrow = sidebar::today(&a.data) + chrono::Duration::days(1);
         press(&mut a, 'D');
         assert_eq!(a.cal, sidebar::today(&a.data));
-        for c in ['l', 'l', 'h', ' ', 'L', '1', '4', '3', '0', 'r', 'r'] {
+        for c in ['l', 'l', 'h', '1', '4', '3', '0', 'r', 'r'] {
             press(&mut a, c);
         }
         let backend = ratatui::backend::TestBackend::new(100, 30);
@@ -4578,7 +4580,8 @@ mod tests {
                 eprintln!("{line}");
             }
         }
-        a.key(KeyEvent::from(K::Enter)); // Saves the marked day, not the cursor (next month).
+        press(&mut a, ' '); // Saves the selected day, time, and reminder immediately.
+        assert!(a.mode == Mode::Normal);
         let label = fields::relative_due(
             a.data.tasks[0].due_date.as_deref().unwrap(),
             false,
