@@ -72,6 +72,48 @@ impl<'a> Markdown<'a> {
         let style = self.style();
         self.spans.push(Span::styled(value.into(), style));
     }
+    fn push_prose(&mut self, mut text: &str) {
+        let background = color(&self.theme.success);
+        let foreground = match background {
+            Color::Rgb(r, g, b) => {
+                let linear = |channel| {
+                    let channel = f64::from(channel) / 255.0;
+                    if channel <= 0.04045 {
+                        channel / 12.92
+                    } else {
+                        ((channel + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+                let black_contrast = (luminance + 0.05) / 0.05;
+                let white_contrast = 1.05 / (luminance + 0.05);
+                if black_contrast >= white_contrast {
+                    Color::Rgb(0, 0, 0)
+                } else {
+                    Color::Rgb(255, 255, 255)
+                }
+            }
+            _ => color(&self.theme.background),
+        };
+        let highlight = self.style().fg(foreground).bg(background);
+        while let Some((before, rest)) = text.split_once("::") {
+            let Some((marked, after)) = rest.split_once("::") else {
+                break;
+            };
+            if marked.is_empty() {
+                self.push(format!("{before}::::"));
+            } else {
+                if !before.is_empty() {
+                    self.push(before);
+                }
+                self.spans.push(Span::styled(marked.to_owned(), highlight));
+            }
+            text = after;
+        }
+        if !text.is_empty() {
+            self.push(text);
+        }
+    }
     fn flush(&mut self) {
         if self.spans.is_empty() {
             return;
@@ -349,7 +391,7 @@ fn markdown(source: &str, field: Field, theme: &Theme, width: usize) -> Vec<Row>
                     } else {
                         &text
                     };
-                    m.push(text.to_string());
+                    m.push_prose(text);
                 }
             }
             Event::Code(text) => {
@@ -812,6 +854,54 @@ pub fn render(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prose_highlights_use_the_theme_success_background() {
+        let theme = crate::config::Theme::default();
+        let rows = super::markdown(
+            "Antes ::texto verde:: e ::outro::, `::código::` e ::aberto",
+            super::Field::Content,
+            &theme,
+            80,
+        );
+        let spans = &rows[0].line.spans;
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, "Antes texto verde e outro,  ::código::  e ::aberto");
+        let highlighted: Vec<_> = spans
+            .iter()
+            .filter(|span| span.style.bg == Some(super::color(&theme.success)))
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(highlighted, ["texto verde", "outro"]);
+    }
+
+    #[test]
+    fn prose_highlights_render_with_contrasting_text_in_both_themes() {
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+        for (source, foreground) in [
+            (
+                include_str!("../themes/light.toml"),
+                Color::Rgb(255, 255, 255),
+            ),
+            (include_str!("../themes/dark.toml"), Color::Rgb(0, 0, 0)),
+        ] {
+            let config: crate::config::Config = toml::from_str(source).unwrap();
+            let theme = config.theme;
+            let rows = super::wrap(
+                super::markdown("::texto::", super::Field::Content, &theme, 10),
+                10,
+            );
+            let mut terminal = Terminal::new(TestBackend::new(10, 1)).unwrap();
+            terminal
+                .draw(|frame| super::render(frame, frame.area(), &rows, 0, true, &theme))
+                .unwrap();
+            let cell = &terminal.backend().buffer()[(0, 0)];
+            assert_eq!(cell.symbol(), "t");
+            assert_eq!(cell.fg, foreground);
+            assert_eq!(cell.bg, super::color(&theme.success));
+        }
+    }
+
     #[test]
     fn code_panel_preserves_indentation_and_fits_narrow_panes() {
         let theme = Default::default();
