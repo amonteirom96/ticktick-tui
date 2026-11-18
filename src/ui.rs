@@ -49,6 +49,62 @@ enum Mode {
     /// Edits the pomodoro focus / break / long break minutes.
     FocusConfig,
 }
+
+impl Mode {
+    fn maps_insert_keys(&self) -> bool {
+        matches!(
+            self,
+            Self::Search
+                | Self::GoList
+                | Self::Command
+                | Self::Add
+                | Self::Subtask
+                | Self::Rename
+                | Self::Item
+                | Self::ItemRename
+                | Self::Move
+                | Self::FocusTask
+                | Self::FocusConfig
+        )
+    }
+}
+
+#[derive(Default)]
+struct InsertMapping {
+    pending_until: Option<Instant>,
+}
+
+impl InsertMapping {
+    // Use Neovim's default 'timeoutlen' while showing the prefix immediately.
+    const TIMEOUT: Duration = Duration::from_millis(1000);
+
+    fn resolve(&mut self, enabled: bool, event: Option<Event>, now: Instant) -> Option<Event> {
+        if !enabled {
+            self.pending_until = None;
+            return event;
+        }
+
+        match &event {
+            Some(Event::Key(key)) if key.kind == event::KeyEventKind::Press => {
+                let pending = self.pending_until.take();
+                if (key.modifiers - M::SHIFT).is_empty() {
+                    match key.code {
+                        K::Char('j' | 'J') => self.pending_until = Some(now + Self::TIMEOUT),
+                        K::Char('k' | 'K') if pending.is_some_and(|deadline| now < deadline) => {
+                            // The regular Escape handler discards the input and restores search.
+                            return Some(Event::Key(KeyEvent::new(K::Esc, M::NONE)));
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            Some(Event::Paste(_)) => self.pending_until = None,
+            _ => (),
+        }
+        event
+    }
+}
+
 #[derive(Clone)]
 struct SearchBackground {
     query: String,
@@ -2385,6 +2441,7 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
         app.send(Job::Refresh);
     }
     let mut was_finished = app.timer.finished();
+    let mut insert_mapping = InsertMapping::default();
     loop {
         // Plays a sound once when a pomodoro phase ends.
         let finished = app.timer.finished();
@@ -2546,6 +2603,11 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
         } else {
             None
         };
+        let event = insert_mapping.resolve(
+            !app.quitting && app.mode.maps_insert_keys(),
+            event,
+            Instant::now(),
+        );
         if let Some(Event::Paste(text)) = &event {
             app.paste(text);
         }
@@ -4347,6 +4409,68 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn insert_mapping_shows_prefix_immediately_and_cancels_on_match() {
+        let mut a = app();
+        let mut mapping = InsertMapping::default();
+        let now = Instant::now();
+        let mut press = |app: &mut App, code, time| {
+            let event = Some(Event::Key(KeyEvent::new(code, M::NONE)));
+            if let Some(Event::Key(key)) = mapping.resolve(app.mode.maps_insert_keys(), event, time)
+            {
+                app.key(key);
+            }
+        };
+
+        a.mode = Mode::Add;
+        press(&mut a, K::Char('j'), now);
+        assert_eq!(a.input, "j");
+        press(&mut a, K::Char('o'), now);
+        press(&mut a, K::Char('k'), now);
+        assert_eq!(a.input, "jok");
+
+        press(&mut a, K::Char('j'), now);
+        let later = now + InsertMapping::TIMEOUT;
+        press(&mut a, K::Char('k'), later);
+        assert_eq!(a.input, "jokjk");
+
+        press(&mut a, K::Char('j'), later);
+        assert_eq!(a.input, "jokjkj");
+        press(&mut a, K::Char('k'), later);
+        assert!(a.mode == Mode::Normal);
+        assert!(a.input.is_empty());
+    }
+
+    #[test]
+    fn insert_mapping_accepts_all_capitalizations() {
+        let now = Instant::now();
+        for (first, first_modifiers) in [('j', M::NONE), ('J', M::SHIFT), ('J', M::NONE)] {
+            for (second, second_modifiers) in [('k', M::NONE), ('K', M::SHIFT), ('K', M::NONE)] {
+                let mut a = app();
+                let mut mapping = InsertMapping::default();
+                a.mode = Mode::Add;
+
+                let prefix = KeyEvent::new(K::Char(first), first_modifiers);
+                assert_eq!(
+                    mapping.resolve(true, Some(Event::Key(prefix)), now),
+                    Some(Event::Key(prefix))
+                );
+                a.key(prefix);
+                assert_eq!(a.input, first.to_string());
+
+                let suffix = KeyEvent::new(K::Char(second), second_modifiers);
+                let Some(Event::Key(key)) = mapping.resolve(true, Some(Event::Key(suffix)), now)
+                else {
+                    panic!("expected Escape");
+                };
+                assert_eq!(key.code, K::Esc);
+                a.key(key);
+                assert!(a.mode == Mode::Normal);
+                assert!(a.input.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn native_cursor_tracks_scrolling_and_unicode_wrapping() {
         assert_eq!(super::input_view("abcdef", 6, 4), ("def".into(), 3));

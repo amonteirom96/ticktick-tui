@@ -69,6 +69,7 @@ O token é salvo separadamente em `~/.config/ticktick-tui/token` (permissão 060
 | `ff` | Abrir modal de pesquisa com resultados e detalhes. Enter consulta a API do TickTick para tarefas pendentes e concluídas, de qualquer data; `/` filtra localmente os resultados exibidos (Esc cancela a edição), `o` abre o resultado selecionado na tela principal, `Ctrl-j`/`Ctrl-k` navegam e `Ctrl-l` abre o selecionado mesmo durante a digitação, `q` ou `Q` fecha. Esc cancela durante a digitação. Antes de Enter, são exibidas sugestões locais; no modo demo a busca é local |
 | `fl` | Abrir seletor de telas e listas (Today, Inbox, Tomorrow, Daily report, Habits, Focus e listas): digite para filtrar, ↑/↓ ou Tab para escolher, Enter abre, Esc cancela |
 | `Esc` | Cancelar entrada ou limpar filtro |
+| `jk`, `Jk`, `JK`, `jK` | Nos campos de texto, a primeira letra aparece na hora. Se a segunda for digitada em menos de 1 segundo, a sequência aciona Esc e descarta a edição |
 | `Enter`, `l` | Abrir a tarefa como card dentro da lista (notas, checklist, prazo); `Esc` recolhe |
 | `F` | Zoom: preview em tela cheia (`F`/`Esc` volta) |
 | `<` / `>` | Estreitar / alargar a coluna de listas |
