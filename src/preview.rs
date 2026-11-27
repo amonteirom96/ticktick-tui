@@ -557,12 +557,10 @@ pub fn document(
     width: usize,
     hide_done: bool,
 ) -> Vec<Row> {
-    let mut rows = vec![
-        Row::text(Span::styled(
-            task.title.clone(),
-            Style::default().fg(color(&theme.heading)).bold(),
-        )),
-    ];
+    let mut rows = vec![Row::text(Span::styled(
+        task.title.clone(),
+        Style::default().fg(color(&theme.heading)).bold(),
+    ))];
     let project = data
         .projects
         .iter()

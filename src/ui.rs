@@ -1099,6 +1099,7 @@ impl App {
                 Some(crate::wellness::FocusTask {
                     id: t.id.clone(),
                     title: t.title.clone(),
+                    project: self.project_name(&t.project_id),
                 })
             }))
             .collect()
@@ -2585,7 +2586,8 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
             preview_area.width.saturating_sub(6)
         } else {
             // Lists column and gap, task list borders/padding, card inset/padding, scrollbar.
-            area.width.saturating_sub(lists_width(area.width, &app) + 13)
+            area.width
+                .saturating_sub(lists_width(area.width, &app) + 13)
         }
         .max(1) as usize;
         app.preview_cursor = app
@@ -3580,7 +3582,10 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
     };
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(project, Style::default().fg(preview::color(&t.heading)).bold()),
+            Span::styled(
+                project,
+                Style::default().fg(preview::color(&t.heading)).bold(),
+            ),
             Span::styled(
                 if matches!(app.view(), View::Habits | View::Focus | View::Report) {
                     String::new()
@@ -3611,7 +3616,6 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
         ))
         .alignment(Alignment::Right),
         header[1],
-
     );
     let block = |title: String, active: bool| {
         Block::bordered()
@@ -3626,7 +3630,8 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
             .style(Style::default().bg(panel).fg(fg))
     };
     // Main panes keep the border's space (layout math) but draw it blank.
-    let pane = |title: String, active: bool| block(title, active).border_set(symbols::border::EMPTY);
+    let pane =
+        |title: String, active: bool| block(title, active).border_set(symbols::border::EMPTY);
     let preview = preview_area(f.area(), app);
     let card = app.card().then(|| app.preview(t));
     if preview.width == 0 {
@@ -3685,8 +3690,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                                     || matches!(
                                         e.view,
                                         View::Report | View::Habits | View::Focus | View::Group(_)
-                                    )
-                                {
+                                    ) {
                                     String::new()
                                 } else {
                                     e.count.to_string()
@@ -3724,9 +3728,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
             .collect::<Vec<_>>();
         let mut state = ListState::default().with_selected(Some(app.project));
         f.render_stateful_widget(
-            List::new(projects).block(
-                pane(" 1 Lists ".into(), app.projects_focus),
-            ),
+            List::new(projects).block(pane(" 1 Lists ".into(), app.projects_focus)),
             cols[0],
             &mut state,
         );
@@ -3826,7 +3828,10 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                     // line at the bottom.
                     row_lines.set(lines.len());
                     let surface = preview::color(&t.code_background);
-                    lines = lines.into_iter().map(|l| l.style(Style::default().bg(surface))).collect();
+                    lines = lines
+                        .into_iter()
+                        .map(|l| l.style(Style::default().bg(surface)))
+                        .collect();
                     let height = (lines.len() + card_body(card).1.len() + 1)
                         .min(cols[1].height.saturating_sub(2) as usize);
                     lines.resize(height.max(lines.len()), Line::default());
@@ -3851,11 +3856,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
             Some(app.selected)
         });
         let title = if app.global_search {
-            format!(
-                " 2 Search: {} · {} · q close ",
-                app.query,
-                tree.len()
-            )
+            format!(" 2 Search: {} · {} · q close ", app.query, tree.len())
         } else if matches!(app.view(), View::Habits | View::Focus) {
             format!(" {} ", project)
         } else if app.view() == View::Report {
@@ -3865,8 +3866,11 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
         } else {
             format!(" 2 /{} ", app.query)
         };
-        let taskblock = pane(title, !app.projects_focus && (!app.preview_focus || card.is_some()))
-            .padding(Padding::new(0, 1, 0, 0));
+        let taskblock = pane(
+            title,
+            !app.projects_focus && (!app.preview_focus || card.is_some()),
+        )
+        .padding(Padding::new(0, 1, 0, 0));
         let inner = taskblock.inner(cols[1]);
         let item_heights: Vec<usize> = items.iter().map(ListItem::height).collect();
         f.render_stateful_widget(
@@ -3936,7 +3940,14 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                 f.render_widget(card_block, area);
                 let cursor = app.preview_cursor;
                 let (skip, rows) = card_body(card);
-                preview::render(f, body, rows, cursor.saturating_sub(skip), cursor >= skip, t);
+                preview::render(
+                    f,
+                    body,
+                    rows,
+                    cursor.saturating_sub(skip),
+                    cursor >= skip,
+                    t,
+                );
             }
         }
         if matches!(app.view(), View::Habits | View::Focus) {
@@ -4308,7 +4319,11 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
         );
     }
     // Name where the new entry goes: the list, or the task the card has open.
-    let target = app.target.as_ref().map(|t| truncate(&t.title, 40)).unwrap_or_default();
+    let target = app
+        .target
+        .as_ref()
+        .map(|t| truncate(&t.title, 40))
+        .unwrap_or_default();
     let title = match app.mode {
         Mode::Add => Some(" New task ".to_owned()),
         Mode::Subtask => Some(format!(" Subtask of {target} ")),
@@ -4635,7 +4650,7 @@ mod tests {
             preview_focus: false,
             preview_cursor: 0,
             preview_width: 60,
-                lists: 0,
+            lists: 0,
             zoom: false,
             hide_lists: false,
             collapsed: HashSet::new(),

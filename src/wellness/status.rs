@@ -28,9 +28,30 @@ impl Timer {
         let color: ratatui::style::Color = color
             .parse()
             .map_err(|_| anyhow::anyhow!("Invalid timer theme color"))?;
+        // User content: drop control chars and escape `#` so tmux never parses it as a format.
+        let mut title = String::new();
+        if let Some(task) = &self.task {
+            title = task.title.clone();
+            if title.chars().count() > 40 {
+                title = title
+                    .chars()
+                    .take(39)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+                    + "…";
+            }
+            if !task.project.is_empty() {
+                title = format!("[{}] {title}", task.project);
+            }
+            title = title
+                .replace(|c: char| c.is_control(), " ")
+                .replace('#', "##")
+                + " ";
+        }
         let elapsed = self.seconds();
         Ok(format!(
-            "#[fg={color}]{}#[default]",
+            "#[fg={color}]{title}{}#[default]",
             clock(self.target().map_or(elapsed, |t| t.saturating_sub(elapsed)))
         ))
     }
@@ -111,10 +132,16 @@ mod status_tests {
     #[test]
     fn restored_stopwatch_and_task_are_exposed_without_tmux_injection() {
         let timer: Timer = serde_json::from_str(
-            r##"{"pomodoro":false,"elapsed":3661,"task":{"id":"abc","title":"#[fg=red]task"}}"##,
+            r##"{"pomodoro":false,"elapsed":3661,"task":{"id":"abc","title":"#[fg=red]task","project":"#B"}}"##,
         )
         .unwrap();
         assert_eq!(timer.status_text(), "⏸ 01:01:01");
+        assert!(
+            timer
+                .status_tmux()
+                .unwrap()
+                .contains("][##B] ##[fg=red]task 01:01:01#[default]")
+        );
         assert_eq!(timer.status()["remaining_seconds"], serde_json::Value::Null);
         assert_eq!(timer.status()["task"]["id"], "abc");
         assert_eq!(timer.status()["version"], 1);

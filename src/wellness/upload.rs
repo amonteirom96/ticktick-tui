@@ -159,6 +159,7 @@ mod tests {
         timer.task = Some(FocusTask {
             id: "task-1".into(),
             title: "Work".into(),
+            project: String::new(),
         });
         timer.toggle(pomodoro);
         let start = chrono::Utc::now().timestamp() - seconds as i64;

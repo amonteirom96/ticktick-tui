@@ -17,6 +17,9 @@ const LONG_EVERY: u32 = 4;
 pub struct FocusTask {
     pub id: String,
     pub title: String,
+    /// List name, shown by status integrations. Empty for state saved before it existed.
+    #[serde(default)]
+    pub project: String,
 }
 /// Wall-clock timestamps keep the timer running when the TUI is closed.
 #[derive(Serialize, Deserialize)]
@@ -63,10 +66,9 @@ impl Timer {
         self.task.as_ref()
     }
     pub fn set_task(&mut self, task: Option<FocusTask>) {
-        if self.task == task {
-            return;
-        }
-        if self.pomodoro && self.phase != Phase::Focus {
+        // Same task re-picked: refresh title/list without restarting the session.
+        let same = self.task.as_ref().map(|t| &t.id) == task.as_ref().map(|t| &t.id);
+        if same || (self.pomodoro && self.phase != Phase::Focus) {
             self.task = task;
             return;
         }
