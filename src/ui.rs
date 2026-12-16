@@ -209,6 +209,10 @@ struct App {
     pending: char,
     count: String,
     last_sync: Instant,
+    /// Day whose history the dashboard already requested for its "yesterday" panel.
+    yesterday_requested: Option<chrono::NaiveDate>,
+    /// Dashboard: selected habit while the habits panel has the cursor (Tab switches panels).
+    habit_cursor: Option<usize>,
     tx: Option<Sender<Job>>,
     rx: Option<Receiver<sync::Event>>,
 }
@@ -491,7 +495,7 @@ impl App {
         };
         if task.parent_id.is_none() {
             let date = match self.view() {
-                View::Today => Some("today"),
+                View::Dashboard | View::Today => Some("today"),
                 View::Tomorrow => Some("tomorrow"),
                 _ => None,
             };
@@ -513,7 +517,9 @@ impl App {
         if let Some(id) = task.parent_id.as_ref() {
             self.collapsed.remove(id);
         }
-        if task.parent_id.is_none() && matches!(self.view(), View::Today | View::Tomorrow) {
+        if task.parent_id.is_none()
+            && matches!(self.view(), View::Dashboard | View::Today | View::Tomorrow)
+        {
             self.clear_search();
         } else {
             self.open_list(&project);
@@ -730,9 +736,16 @@ impl App {
     fn card(&self) -> bool {
         self.preview_focus
             && !self.zoom
-            && !matches!(self.view(), View::Report | View::Habits | View::Focus)
+            && !matches!(
+                self.view(),
+                View::Dashboard | View::Report | View::Habits | View::Focus
+            )
     }
     fn focus(&mut self, pane: u8) {
+        // The dashboard has no preview; Enter opens the task in Today instead.
+        if pane == 2 && self.view() == View::Dashboard && !self.global_search {
+            return;
+        }
         if pane == 2
             && self.view() == View::Report
             && (self.task().is_none() || self.report_loading.contains_key(&self.report_day))
@@ -1226,6 +1239,29 @@ impl App {
         };
         self.selected = self.selected.min(count.saturating_sub(1));
     }
+    /// Completes today's habit at `index`, or resets it to zero when already done.
+    fn toggle_habit(&mut self, index: usize) {
+        if self.busy {
+            self.message = "Wait for sync confirmation.".into();
+        } else if let Some(habit) = crate::wellness::habits(&self.data)
+            .get(index)
+            .map(|h| (*h).clone())
+            && let Some(id) = habit["id"].as_str()
+        {
+            let goal = crate::wellness::habit_goal(&habit);
+            let value = if crate::wellness::habit_done(&self.data, &habit) {
+                0.0
+            } else {
+                goal
+            };
+            self.send(Job::CheckHabit {
+                id: id.into(),
+                day: sidebar::today(&self.data),
+                goal,
+                value,
+            });
+        }
+    }
     fn finish_report(&mut self, day: chrono::NaiveDate) {
         if let Some(count) = self.report_loading.get_mut(&day) {
             *count = count.saturating_sub(1);
@@ -1407,7 +1443,7 @@ impl App {
             Mode::Add if !text.is_empty() => {
                 let project = match self.view() {
                     View::Project(id) => Some(id),
-                    View::Inbox | View::Today | View::Tomorrow => {
+                    View::Inbox | View::Dashboard | View::Today | View::Tomorrow => {
                         Some(self.data.inbox_id.clone().unwrap_or("inbox".into()))
                     }
                     _ => None,
@@ -1855,29 +1891,97 @@ impl App {
             self.clamp();
             return false;
         }
+        if self.view() != View::Dashboard || self.projects_focus {
+            self.habit_cursor = None;
+        }
+        if self.view() == View::Dashboard && !self.projects_focus && !self.global_search {
+            let habits = crate::wellness::habits(&self.data).len();
+            if let Some(cursor) = self.habit_cursor {
+                let cursor = cursor.min(habits.saturating_sub(1));
+                match key.code {
+                    K::Char('j') | K::Down => {
+                        self.habit_cursor = Some((cursor + 1).min(habits.saturating_sub(1)))
+                    }
+                    K::Char('k') | K::Up => self.habit_cursor = Some(cursor.saturating_sub(1)),
+                    K::Char('x') | K::Enter => self.toggle_habit(cursor),
+                    K::Tab | K::BackTab | K::Esc => self.habit_cursor = None,
+                    // Timer, navigation and global commands keep working from the habits panel.
+                    K::Char(
+                        ' ' | 'n' | 's' | 't' | 'h' | 'q' | ':' | 'r' | '?' | 'a' | 'b' | '<' | '>'
+                        | '1' | '2',
+                    )
+                    | K::Left => {}
+                    _ => return false,
+                }
+                if matches!(
+                    key.code,
+                    K::Char('j' | 'k' | 'x')
+                        | K::Down
+                        | K::Up
+                        | K::Enter
+                        | K::Tab
+                        | K::BackTab
+                        | K::Esc
+                ) {
+                    return false;
+                }
+            }
+            match key.code {
+                K::Char(' ') => {
+                    self.timer.toggle(self.timer.is_pomodoro());
+                    self.persist_timer();
+                    return false;
+                }
+                K::Char('n') if self.timer.is_pomodoro() => {
+                    self.timer.advance();
+                    self.persist_timer();
+                    return false;
+                }
+                K::Char('s') => {
+                    self.timer.reset(self.timer.is_pomodoro());
+                    self.persist_timer();
+                    return false;
+                }
+                K::Char('t') => {
+                    self.mode = Mode::FocusTask;
+                    self.pick = 0;
+                    self.input.clear();
+                    self.input_cursor = 0;
+                    return false;
+                }
+                K::Enter | K::Char('l') | K::Right => {
+                    // Opens the selected task as a card in the full Today view.
+                    let id = self.task().map(|t| t.id);
+                    if let Some(index) = self.sidebar().iter().position(|e| e.view == View::Today) {
+                        self.clear_search();
+                        self.project = index;
+                        self.selected = id
+                            .and_then(|id| self.visible().iter().position(|t| t.id == id))
+                            .unwrap_or(0);
+                        self.preview_cursor = 0;
+                        if self.task().is_some() {
+                            self.focus(2);
+                        } else {
+                            self.focus(1);
+                        }
+                    }
+                    return false;
+                }
+                K::Tab | K::BackTab => {
+                    if habits > 0 {
+                        self.habit_cursor = Some(0);
+                    } else {
+                        self.message = "No habits scheduled for today.".into();
+                    }
+                    return false;
+                }
+                K::Char('v' | 'J' | 'K' | 'H' | 'L' | 'F' | 'z' | '/') => return false,
+                _ => (),
+            }
+        }
         if matches!(self.view(), View::Habits | View::Focus) && !self.projects_focus {
             if self.view() == View::Habits && matches!(key.code, K::Char(' ' | 'x') | K::Enter) {
-                if self.busy {
-                    self.message = "Wait for sync confirmation.".into();
-                } else if let Some(habit) = crate::wellness::habits(&self.data)
-                    .get(self.selected)
-                    .map(|h| (*h).clone())
-                    && let Some(id) = habit["id"].as_str()
-                {
-                    // Space toggles: a completed habit is reset to zero for today.
-                    let goal = crate::wellness::habit_goal(&habit);
-                    let value = if crate::wellness::habit_done(&self.data, &habit) {
-                        0.0
-                    } else {
-                        goal
-                    };
-                    self.send(Job::CheckHabit {
-                        id: id.into(),
-                        day: sidebar::today(&self.data),
-                        goal,
-                        value,
-                    });
-                }
+                self.toggle_habit(self.selected);
                 return false;
             }
             if matches!(self.view(), View::Focus) {
@@ -2428,6 +2532,8 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
         pending: '\0',
         count: String::new(),
         last_sync: Instant::now(),
+        yesterday_requested: None,
+        habit_cursor: None,
         tx,
         rx,
     };
@@ -2598,6 +2704,16 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
             && app.last_sync.elapsed() >= Duration::from_secs(config.sync_seconds.max(10))
         {
             app.send(Job::Refresh);
+        }
+        let yesterday = sidebar::today(&app.data).pred_opt();
+        if !demo
+            && !app.busy
+            && app.view() == View::Dashboard
+            && app.yesterday_requested != yesterday
+            && let Some(day) = yesterday
+        {
+            app.yesterday_requested = Some(day);
+            app.send(Job::Report(day));
         }
         terminal.draw(|f| draw(f, &mut app, &config))?;
         let event = if event::poll(Duration::from_millis(100))? {
@@ -3650,6 +3766,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
             .map(|(i, e)| {
                 let marker = match &e.view {
                     View::All => "≡ ",
+                    View::Dashboard => "◈ ",
                     View::Today => "◷ ",
                     View::Inbox => "▣ ",
                     View::Tomorrow => "▦ ",
@@ -3678,7 +3795,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                         ),
                         Span::styled(
                             format!(" {}{marker}", "  ".repeat(e.depth)),
-                            Style::default().fg(if i < 6 || e.view == View::All {
+                            Style::default().fg(if i < 7 || e.view == View::All {
                                 accent
                             } else {
                                 muted
@@ -3716,7 +3833,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                     }),
                 ];
                 // Keep the section label outside the selected row's highlight.
-                if i == 5 {
+                if i == 6 {
                     lines.push(Line::default());
                     lines.push(Line::from(Span::styled(
                         "  LISTS",
@@ -3732,7 +3849,13 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
             cols[0],
             &mut state,
         );
-        let tree = app.tree();
+        let dashboard_rows = app.tree();
+        // The dashboard draws its own task panel over the (empty) list.
+        let tree = if app.view() == View::Dashboard {
+            Vec::new()
+        } else {
+            app.tree()
+        };
         let (tz, today) = (app.tz(), sidebar::today(&app.data));
         let danger = preview::color(&t.danger);
         // Borders, padding and the highlight symbol take 5 columns.
@@ -3857,6 +3980,8 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
         });
         let title = if app.global_search {
             format!(" 2 Search: {} · {} · q close ", app.query, tree.len())
+        } else if app.view() == View::Dashboard {
+            String::new()
         } else if matches!(app.view(), View::Habits | View::Focus) {
             format!(" {} ", project)
         } else if app.view() == View::Report {
@@ -3950,7 +4075,23 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                 );
             }
         }
-        if matches!(app.view(), View::Habits | View::Focus) {
+        if app.view() == View::Dashboard && !app.global_search {
+            let yesterday = today.pred_opt().unwrap_or(today);
+            crate::dashboard::draw(
+                f,
+                inner,
+                &crate::dashboard::Dash {
+                    data: &app.data,
+                    timer: &app.timer,
+                    rows: &dashboard_rows,
+                    selected: app.selected,
+                    focused: !app.projects_focus && app.habit_cursor.is_none(),
+                    habit_cursor: app.habit_cursor.filter(|_| !app.projects_focus),
+                    yesterday_loading: app.report_loading.contains_key(&yesterday),
+                },
+                t,
+            );
+        } else if matches!(app.view(), View::Habits | View::Focus) {
             crate::wellness::draw(
                 f,
                 inner,
@@ -4643,7 +4784,7 @@ mod tests {
             },
             report_loading: Default::default(),
             report_day: chrono::Local::now().date_naive(),
-            project: 6,
+            project: 7,
             selected: 0,
             anchor: 0,
             projects_focus: false,
@@ -4685,6 +4826,8 @@ mod tests {
             pending: '\0',
             count: String::new(),
             last_sync: Instant::now(),
+            yesterday_requested: None,
+            habit_cursor: None,
             tx: None,
             rx: None,
         };
@@ -4754,6 +4897,123 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+    #[test]
+    fn dashboard_is_first_and_shows_today_with_timer_and_history() {
+        let mut a = app();
+        a.data.time_zone = Some("UTC".into());
+        let today = sidebar::today(&a.data);
+        let yesterday = today.pred_opt().unwrap();
+        a.data.tasks.truncate(3);
+        a.data.tasks[0].due_date = Some(today.format("%Y-%m-%dT15:00:00Z").to_string());
+        a.data.tasks[1].due_date = Some(yesterday.format("%Y-%m-%dT12:00:00Z").to_string());
+        let mut done = |title: &str, day: chrono::NaiveDate| {
+            let mut task = Task {
+                id: title.into(),
+                project_id: "p".into(),
+                title: title.into(),
+                status: 2,
+                ..Default::default()
+            };
+            task.extra.insert(
+                "completedTime".into(),
+                day.format("%Y-%m-%dT10:00:00.000+0000").to_string().into(),
+            );
+            a.data.completed.push(task);
+        };
+        done("Shipped today", today);
+        done("Shipped yesterday", yesterday);
+        a.data.report_days = vec![today, yesterday];
+        a.confirmed = a.data.clone();
+        a.project = 0;
+        assert_eq!(a.view(), View::Dashboard);
+        assert_eq!(a.visible().len(), 2);
+        let mut screen = String::new();
+        for (w, h) in [(160, 45), (100, 30), (60, 16), (20, 6)] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|f| draw(f, &mut a, &Config::default()))
+                .unwrap();
+            if w == 160 {
+                screen = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect();
+            }
+        }
+        for text in [
+            "Task 0",
+            "Task 1",
+            "Shipped today",
+            "Shipped yesterday",
+            "POMODORO",
+        ] {
+            assert!(screen.contains(text), "missing {text}");
+        }
+        // Space drives the pomodoro without leaving the dashboard.
+        press(&mut a, ' ');
+        assert!(a.timer.running());
+        press(&mut a, ' ');
+        assert!(!a.timer.running());
+        // New tasks land on today; Enter opens the selected one in Today.
+        press(&mut a, 'a');
+        for c in "Call".chars() {
+            press(&mut a, c);
+        }
+        a.key(KeyEvent::from(K::Enter));
+        assert_eq!(a.view(), View::Dashboard);
+        assert_eq!(a.visible().len(), 3);
+        let id = a.task().unwrap().id;
+        a.key(KeyEvent::from(K::Enter));
+        assert_eq!(a.view(), View::Today);
+        assert_eq!(a.task().unwrap().id, id);
+        assert!(a.preview_focus);
+    }
+    #[test]
+    fn dashboard_checks_habits_from_its_panel() {
+        let mut a = app();
+        a.data.habits = vec![
+            serde_json::json!({"id":"h1","name":"Ler","goal":1.0,"repeatRule":"RRULE:FREQ=DAILY"}),
+            serde_json::json!({"id":"h2","name":"Correr","goal":1.0,"repeatRule":"RRULE:FREQ=DAILY"}),
+        ];
+        a.confirmed = a.data.clone();
+        a.project = 0;
+        let (first, second) = (a.data.habits[0].clone(), a.data.habits[1].clone());
+        a.key(KeyEvent::from(K::Tab));
+        assert_eq!(a.habit_cursor, Some(0));
+        press(&mut a, 'j');
+        press(&mut a, 'j');
+        assert_eq!(a.habit_cursor, Some(1));
+        press(&mut a, 'x');
+        assert!(crate::wellness::habit_done(&a.data, &second));
+        assert!(!crate::wellness::habit_done(&a.data, &first));
+        let tasks = a.data.tasks.len();
+        press(&mut a, 'd');
+        press(&mut a, 'd');
+        assert!(a.mode == Mode::Normal && a.data.tasks.len() == tasks);
+        let mut screen = String::new();
+        for (w, h) in [(140, 40), (70, 30)] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|f| draw(f, &mut a, &Config::default()))
+                .unwrap();
+            screen = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(screen.contains("Correr") && screen.contains("HABITS · 1/2"));
+        }
+        assert!(!screen.is_empty());
+        press(&mut a, 'x');
+        assert!(!crate::wellness::habit_done(&a.data, &second));
+        a.key(KeyEvent::from(K::Tab));
+        assert_eq!(a.habit_cursor, None);
     }
     #[test]
     fn space_toggles_habit_completion() {
@@ -5301,7 +5561,7 @@ mod tests {
             serde_json::from_value(serde_json::json!([{"id":"g","name":"Group"}])).unwrap();
         a.confirmed = a.data.clone();
         a.collapsed.extend(["group:g".into(), "0".into()]);
-        a.project = 3; // Search from the report, where tasks normally cannot be edited.
+        a.project = 4; // Search from the report, where tasks normally cannot be edited.
         press(&mut a, 'f');
         press(&mut a, 'f');
         for c in "archive".chars() {
@@ -5879,7 +6139,7 @@ mod tests {
         let mut a = app();
         a.data = demo_data();
         a.confirmed = a.data.clone();
-        a.project = 3;
+        a.project = 4;
         a.report_day = sidebar::today(&a.data);
         a.projects_focus = false;
         for (w, h) in [(120, 32), (40, 12), (10, 4)] {
@@ -5937,7 +6197,7 @@ mod tests {
     #[test]
     fn today_reorders_tasks_across_lists_and_keeps_the_selected_task() {
         let mut a = app();
-        a.project = 0;
+        a.project = 1;
         a.data.tasks.truncate(3);
         let due = sidebar::today(&a.data)
             .format("%Y-%m-%dT12:00:00Z")
@@ -5985,7 +6245,7 @@ mod tests {
             ..Default::default()
         }];
         a.confirmed = a.data.clone();
-        a.project = 3;
+        a.project = 4;
         a.report_day = sidebar::today(&a.data);
         a.projects_focus = false;
         let original = serde_json::to_value(&a.data).unwrap();
@@ -6035,7 +6295,7 @@ mod tests {
         for (task, priority) in a.data.completed.iter_mut().zip([5, 3, 1]) {
             task.priority = priority;
         }
-        a.project = 3;
+        a.project = 4;
         a.report_day = sidebar::today(&a.data);
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
         terminal
@@ -6075,7 +6335,7 @@ mod tests {
         let mut a = app();
         a.data = demo_data();
         a.data.completed.clear();
-        a.project = 3;
+        a.project = 4;
         a.report_day = sidebar::today(&a.data);
         a.data.focus_days.push(crate::focus::FocusDay {
             day: a.report_day,
@@ -6136,7 +6396,7 @@ mod tests {
     fn report_loading_is_scoped_to_date_and_empty_state_is_centered() {
         let mut a = app();
         a.data = demo_data();
-        a.project = 3;
+        a.project = 4;
         a.report_day = sidebar::today(&a.data);
         let today = a.report_day;
         let yesterday = today.pred_opt().unwrap();

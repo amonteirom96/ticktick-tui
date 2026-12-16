@@ -211,6 +211,9 @@ impl Timer {
         }
     }
     /// Running timer for the app header: remaining time in pomodoro, elapsed in stopwatch.
+    pub fn running(&self) -> bool {
+        self.started.is_some()
+    }
     pub fn header(&self) -> Option<String> {
         self.started?;
         let label = if self.pomodoro && self.phase != Phase::Focus {
@@ -233,7 +236,7 @@ impl Timer {
         self.elapsed = 0;
     }
 }
-fn clock(seconds: u64) -> String {
+pub(crate) fn clock(seconds: u64) -> String {
     if seconds < 3600 {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
     } else {
@@ -356,14 +359,14 @@ pub fn row_count(view: &View, data: &Snapshot, timer: &Timer) -> usize {
         records(data, timer).len()
     }
 }
-fn shell(title: &str, theme: &config::Theme) -> Block<'static> {
+pub(crate) fn shell(title: &str, theme: &config::Theme) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(preview::color(&theme.border)))
         .title(format!(" {title} "))
         .title_style(Style::default().fg(preview::color(&theme.muted)))
 }
-fn center(area: Rect, width: u16, height: u16) -> Rect {
+pub(crate) fn center(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
     Rect::new(
@@ -642,7 +645,7 @@ fn draw_habits(f: &mut Frame, area: Rect, data: &Snapshot, selected: usize, them
         dashboard[3],
     );
 }
-fn record_seconds(record: &Value) -> u64 {
+pub(crate) fn record_seconds(record: &Value) -> u64 {
     record["duration"].as_u64().unwrap_or(0) / 1000
 }
 fn record_time(record: &Value, data: &Snapshot) -> String {
@@ -681,7 +684,7 @@ fn record_label(record: &Value, data: &Snapshot) -> String {
         })
         .unwrap_or_else(|| "Free focus".into())
 }
-fn big_clock(value: &str) -> Vec<Line<'static>> {
+pub(crate) fn big_clock(value: &str) -> Vec<Line<'static>> {
     let digits: Vec<_> = value
         .chars()
         .map(|ch| {

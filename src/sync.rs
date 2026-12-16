@@ -588,33 +588,42 @@ pub fn worker(api: Api, initial: Snapshot) -> (Sender<Job>, Receiver<Event>) {
                     data.completed = known.completed.clone();
                     data.report_days = known.report_days.clone();
                     data.focus_days = known.focus_days.clone();
-                    if matches!(job, Job::Report(_)) || (!mutation && history_available) {
-                        match api.completed_on(report_day, &data) {
-                            Ok(tasks) => {
-                                history_available = true;
-                                merge_completed(&mut data, tasks, report_day);
-                            }
-                            Err(_) => {
-                                history_available = false;
-                                data.report_days.retain(|d| *d != report_day);
+                    // The dashboard always needs today; the report may be browsing another day.
+                    let today = crate::sidebar::today(&data);
+                    let days = if report_day == today {
+                        vec![today]
+                    } else {
+                        vec![today, report_day]
+                    };
+                    for day in days {
+                        if matches!(job, Job::Report(_)) || (!mutation && history_available) {
+                            match api.completed_on(day, &data) {
+                                Ok(tasks) => {
+                                    history_available = true;
+                                    merge_completed(&mut data, tasks, day);
+                                }
+                                Err(_) => {
+                                    history_available = false;
+                                    data.report_days.retain(|d| *d != day);
+                                }
                             }
                         }
-                    }
-                    if !mutation && history_available {
-                        let focus = match api.focus_on(report_day, &data) {
-                            Ok(totals) => crate::focus::FocusDay {
-                                day: report_day,
-                                totals,
-                                error: None,
-                            },
-                            Err(e) => crate::focus::FocusDay {
-                                day: report_day,
-                                totals: vec![],
-                                error: Some(e.to_string()),
-                            },
-                        };
-                        data.focus_days.retain(|f| f.day != report_day);
-                        data.focus_days.push(focus);
+                        if !mutation && history_available {
+                            let focus = match api.focus_on(day, &data) {
+                                Ok(totals) => crate::focus::FocusDay {
+                                    day,
+                                    totals,
+                                    error: None,
+                                },
+                                Err(e) => crate::focus::FocusDay {
+                                    day,
+                                    totals: vec![],
+                                    error: Some(e.to_string()),
+                                },
+                            };
+                            data.focus_days.retain(|f| f.day != day);
+                            data.focus_days.push(focus);
+                        }
                     }
                     unindexed.retain(|(j, since)| {
                         !reflected(&data, j)

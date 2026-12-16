@@ -67,7 +67,7 @@ O token é salvo separadamente em `~/.config/ticktick-tui/token` (permissão 060
 | `za` / `zo` / `zc` | Recolher / expandir pasta (em Listas) ou subtarefas |
 | `/` | Filtrar títulos somente na lista atual; Enter aplica, Esc cancela/limpa |
 | `ff` | Abrir modal de pesquisa com resultados e detalhes. Enter consulta a API do TickTick para tarefas pendentes e concluídas, de qualquer data; `/` filtra localmente os resultados exibidos (Esc cancela a edição), `o` abre o resultado selecionado na tela principal, `Ctrl-j`/`Ctrl-k` navegam e `Ctrl-l` abre o selecionado mesmo durante a digitação, `q` ou `Q` fecha. Esc cancela durante a digitação. Antes de Enter, são exibidas sugestões locais; no modo demo a busca é local |
-| `fl` | Abrir seletor de telas e listas (Today, Inbox, Tomorrow, Daily report, Habits, Focus e listas): digite para filtrar, ↑/↓ ou Tab para escolher, Enter abre, Esc cancela |
+| `fl` | Abrir seletor de telas e listas (Dashboard, Today, Inbox, Tomorrow, Daily report, Habits, Focus e listas): digite para filtrar, ↑/↓ ou Tab para escolher, Enter abre, Esc cancela |
 | `Esc` | Cancelar entrada ou limpar filtro |
 | `jk`, `Jk`, `JK`, `jK` | Nos campos de texto, a primeira letra aparece na hora. Se a segunda for digitada em menos de 1 segundo, a sequência aciona Esc e descarta a edição |
 | `Enter`, `l` | Abrir a tarefa como card dentro da lista (notas, checklist, prazo); `Esc` recolhe |
@@ -85,6 +85,12 @@ O token é salvo separadamente em `~/.config/ticktick-tui/token` (permissão 060
 Ao criar uma tarefa em Today ou Amanhã, ela recebe a data correspondente e é salva no Inbox, mantendo a visão atual com a nova tarefa selecionada. Nas demais visões, selecione uma lista específica ou o Inbox: a visão “All tasks” não determina um projeto de destino. No editor, a primeira linha é o título e o restante é o conteúdo. `$VISUAL` tem precedência sobre `$EDITOR`; o padrão é `vi` em Unix e `notepad.exe` em Windows. Use o caminho de um executável ou script wrapper, sem argumentos na variável.
 
 A interface usa modos Normal, Inserção e Comando. Não implementa todo o motor de edição do Vim (macros, registros e operadores de texto); para todos os comandos de edição, use `i` com Vim/Neovim.
+
+## Dashboard
+
+A primeira tela é o **Dashboard**, pensado para ficar aberto o dia todo: progresso do dia, tarefas de hoje (com atrasadas destacadas), o que já foi concluído, o timer pomodoro, foco por lista, hábitos do dia e um resumo de ontem (tarefas concluídas e tempo de foco).
+
+No Dashboard: `j`/`k` navega pelas tarefas de hoje, `x` conclui, `a` cria uma tarefa para hoje, `p`/`D` ajustam prioridade e prazo, `Enter` abre a tarefa como card na visão Today. `Space` inicia/pausa o pomodoro, `t` escolhe a atividade, `n` avança a fase e `s` para/salva a sessão. `Tab` leva o cursor para o painel de **hábitos**: `j`/`k` escolhe, `x` ou `Enter` marca ou desmarca o hábito de hoje, e `Tab`/`Esc` volta para as tarefas. O histórico de ontem é carregado uma vez ao abrir o Dashboard; o de hoje é atualizado a cada sincronização.
 
 ## Cores nos dotfiles
 

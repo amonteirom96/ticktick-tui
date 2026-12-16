@@ -2,6 +2,8 @@ use crate::api::{Snapshot, Task};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
+    /// Daily overview: today's tasks, focus timer and yesterday's activity.
+    Dashboard,
     All,
     Today,
     Inbox,
@@ -55,14 +57,14 @@ pub fn matches_on(view: &View, t: &Task, data: &Snapshot, today: NaiveDate) -> b
             .projects
             .iter()
             .any(|p| p.id == t.project_id && p.group_id.as_ref() == Some(id)),
-        View::Today | View::Tomorrow => {
+        View::Dashboard | View::Today | View::Tomorrow => {
             let due = t.due_date.as_deref().and_then(|s| date(s, t, data));
             let start = t
                 .extra
                 .get("startDate")
                 .and_then(|v| v.as_str())
                 .and_then(|s| date(s, t, data));
-            if *view == View::Today {
+            if *view != View::Tomorrow {
                 due.is_some_and(|d| d <= today) || start.is_some_and(|d| d <= today)
             } else {
                 [due, start]
@@ -88,6 +90,7 @@ pub fn entries(data: &Snapshot, collapsed: &std::collections::HashSet<String>) -
             count,
         });
     };
+    add(View::Dashboard, "Dashboard".into(), 0);
     add(View::Today, "Today".into(), 0);
     add(View::Inbox, "Inbox".into(), 0);
     add(View::Tomorrow, "Tomorrow".into(), 0);
@@ -147,6 +150,7 @@ mod tests {
         assert_eq!(
             rows.iter().map(|e| e.view.clone()).collect::<Vec<_>>(),
             vec![
+                View::Dashboard,
                 View::Today,
                 View::Inbox,
                 View::Tomorrow,

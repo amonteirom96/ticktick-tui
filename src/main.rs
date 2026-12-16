@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod config;
+mod dashboard;
 mod fields;
 mod focus;
 mod preview;
