@@ -32,8 +32,8 @@ struct Palette {
     heading: Color,
 }
 
-pub const HINTS: &str = "j/k move · x done · Enter open · a add · Tab habits · Space timer · t activity · n next · s stop";
-pub const HABIT_HINTS: &str = "j/k move · x / Enter check habit · Tab back to tasks · Space timer";
+pub const HINTS: &str = "j/k move · x / Space done · Enter open · a add · Tab habits · s timer · t activity · n next";
+pub const HABIT_HINTS: &str = "j/k move · x / Space check habit · Tab back to tasks · s timer";
 
 fn completed_on(data: &Snapshot, day: NaiveDate) -> Vec<&Task> {
     let mut tasks: Vec<&Task> = data
@@ -299,7 +299,7 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
         Paragraph::new(if dash.habit_cursor.is_some() {
             HABIT_HINTS
         } else if (area.width as usize) < HINTS.width() {
-            "x done · Enter open · Space timer · t activity"
+            "Space done · Enter open · s timer · t activity"
         } else {
             HINTS
         })
@@ -614,9 +614,9 @@ fn draw_timer(f: &mut Frame, area: Rect, dash: &Dash, p: &Palette, theme: &confi
     );
     let status = if finished {
         if phase == Phase::Focus {
-            "✓ Focus complete · Space starts break"
+            "✓ Focus complete · s starts break"
         } else {
-            "✓ Break over · Space back to focus"
+            "✓ Break over · s back to focus"
         }
     } else if timer.running() {
         if resting {
@@ -627,7 +627,7 @@ fn draw_timer(f: &mut Frame, area: Rect, dash: &Dash, p: &Palette, theme: &confi
     } else if seconds > 0 {
         "◐ Paused"
     } else {
-        "○ Ready · Space to start"
+        "○ Ready · s to start"
     };
     f.render_widget(
         Paragraph::new(status)

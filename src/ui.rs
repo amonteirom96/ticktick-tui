@@ -1903,11 +1903,11 @@ impl App {
                         self.habit_cursor = Some((cursor + 1).min(habits.saturating_sub(1)))
                     }
                     K::Char('k') | K::Up => self.habit_cursor = Some(cursor.saturating_sub(1)),
-                    K::Char('x') | K::Enter => self.toggle_habit(cursor),
+                    K::Char('x' | ' ') | K::Enter => self.toggle_habit(cursor),
                     K::Tab | K::BackTab | K::Esc => self.habit_cursor = None,
                     // Timer, navigation and global commands keep working from the habits panel.
                     K::Char(
-                        ' ' | 'n' | 's' | 't' | 'h' | 'q' | ':' | 'r' | '?' | 'a' | 'b' | '<' | '>'
+                        'n' | 's' | 't' | 'h' | 'q' | ':' | 'r' | '?' | 'a' | 'b' | '<' | '>'
                         | '1' | '2',
                     )
                     | K::Left => {}
@@ -1915,7 +1915,7 @@ impl App {
                 }
                 if matches!(
                     key.code,
-                    K::Char('j' | 'k' | 'x')
+                    K::Char('j' | 'k' | 'x' | ' ')
                         | K::Down
                         | K::Up
                         | K::Enter
@@ -1927,18 +1927,14 @@ impl App {
                 }
             }
             match key.code {
-                K::Char(' ') => {
+                // Space falls through to complete the task; the dashboard never stops the timer.
+                K::Char('s') => {
                     self.timer.toggle(self.timer.is_pomodoro());
                     self.persist_timer();
                     return false;
                 }
                 K::Char('n') if self.timer.is_pomodoro() => {
                     self.timer.advance();
-                    self.persist_timer();
-                    return false;
-                }
-                K::Char('s') => {
-                    self.timer.reset(self.timer.is_pomodoro());
                     self.persist_timer();
                     return false;
                 }
@@ -4939,11 +4935,13 @@ mod tests {
         ] {
             assert!(screen.contains(text), "missing {text}");
         }
-        // Space drives the pomodoro without leaving the dashboard.
-        press(&mut a, ' ');
+        // s drives the pomodoro without leaving the dashboard; Space completes the task.
+        press(&mut a, 's');
         assert!(a.timer.running());
-        press(&mut a, ' ');
+        press(&mut a, 's');
         assert!(!a.timer.running());
+        press(&mut a, ' ');
+        assert_eq!(a.visible().len(), 1);
         // New tasks land on today; Enter opens the selected one without leaving the dashboard.
         press(&mut a, 'a');
         for c in "Call".chars() {
@@ -4951,7 +4949,7 @@ mod tests {
         }
         a.key(KeyEvent::from(K::Enter));
         assert_eq!(a.view(), View::Dashboard);
-        assert_eq!(a.visible().len(), 3);
+        assert_eq!(a.visible().len(), 2);
         let id = a.task().unwrap().id;
         a.key(KeyEvent::from(K::Enter));
         assert_eq!(a.view(), View::Dashboard);
