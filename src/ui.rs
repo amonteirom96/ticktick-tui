@@ -2384,7 +2384,7 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
         project: 0,
         selected: 0,
         anchor: 0,
-        projects_focus: true,
+        projects_focus: false,
         preview_focus: false,
         preview_cursor: 0,
         preview_width: 60,
