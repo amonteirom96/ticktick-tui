@@ -210,22 +210,8 @@ impl Timer {
             self.started = Some(chrono::Utc::now().timestamp());
         }
     }
-    /// Running timer for the app header: remaining time in pomodoro, elapsed in stopwatch.
     pub fn running(&self) -> bool {
         self.started.is_some()
-    }
-    pub fn header(&self) -> Option<String> {
-        self.started?;
-        let label = if self.pomodoro && self.phase != Phase::Focus {
-            "Break"
-        } else {
-            "Focus"
-        };
-        let seconds = self.seconds();
-        Some(format!(
-            "  ·  ● {label} {}",
-            clock(self.target().map_or(seconds, |t| t.saturating_sub(seconds)))
-        ))
     }
     pub fn reset(&mut self, pomodoro: bool) {
         if self.pomodoro != pomodoro {

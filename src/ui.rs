@@ -3710,10 +3710,6 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                 },
                 Style::default().fg(muted),
             ),
-            Span::styled(
-                app.timer.header().unwrap_or_default(),
-                Style::default().fg(accent),
-            ),
         ])),
         header[0],
     );
