@@ -32,7 +32,7 @@ struct Palette {
     heading: Color,
 }
 
-pub const HINTS: &str = "j/k move · x done · Enter open in Today · a add · Tab habits · Space timer · t activity · n next · s stop";
+pub const HINTS: &str = "j/k move · x done · Enter open · a add · Tab habits · Space timer · t activity · n next · s stop";
 pub const HABIT_HINTS: &str = "j/k move · x / Enter check habit · Tab back to tasks · Space timer";
 
 fn completed_on(data: &Snapshot, day: NaiveDate) -> Vec<&Task> {

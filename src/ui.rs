@@ -742,10 +742,6 @@ impl App {
             )
     }
     fn focus(&mut self, pane: u8) {
-        // The dashboard has no preview; Enter opens the task in Today instead.
-        if pane == 2 && self.view() == View::Dashboard && !self.global_search {
-            return;
-        }
         if pane == 2
             && self.view() == View::Report
             && (self.task().is_none() || self.report_loading.contains_key(&self.report_day))
@@ -1894,7 +1890,11 @@ impl App {
         if self.view() != View::Dashboard || self.projects_focus {
             self.habit_cursor = None;
         }
-        if self.view() == View::Dashboard && !self.projects_focus && !self.global_search {
+        if self.view() == View::Dashboard
+            && !self.projects_focus
+            && !self.preview_focus
+            && !self.global_search
+        {
             let habits = crate::wellness::habits(&self.data).len();
             if let Some(cursor) = self.habit_cursor {
                 let cursor = cursor.min(habits.saturating_sub(1));
@@ -1950,20 +1950,10 @@ impl App {
                     return false;
                 }
                 K::Enter | K::Char('l') | K::Right => {
-                    // Opens the selected task as a card in the full Today view.
-                    let id = self.task().map(|t| t.id);
-                    if let Some(index) = self.sidebar().iter().position(|e| e.view == View::Today) {
-                        self.clear_search();
-                        self.project = index;
-                        self.selected = id
-                            .and_then(|id| self.visible().iter().position(|t| t.id == id))
-                            .unwrap_or(0);
+                    // Opens the selected task over the dashboard, like the report does.
+                    if self.task().is_some() {
                         self.preview_cursor = 0;
-                        if self.task().is_some() {
-                            self.focus(2);
-                        } else {
-                            self.focus(1);
-                        }
+                        self.focus(2);
                     }
                     return false;
                 }
@@ -2981,7 +2971,7 @@ fn lists_width(width: u16, app: &App) -> u16 {
     }
 }
 fn preview_area(area: Rect, app: &App) -> Rect {
-    if app.preview_focus && (app.zoom || app.view() == View::Report) {
+    if app.preview_focus && (app.zoom || matches!(app.view(), View::Report | View::Dashboard)) {
         body_area(area)
     } else {
         Rect::default()
@@ -4954,7 +4944,7 @@ mod tests {
         assert!(a.timer.running());
         press(&mut a, ' ');
         assert!(!a.timer.running());
-        // New tasks land on today; Enter opens the selected one in Today.
+        // New tasks land on today; Enter opens the selected one without leaving the dashboard.
         press(&mut a, 'a');
         for c in "Call".chars() {
             press(&mut a, c);
@@ -4964,9 +4954,13 @@ mod tests {
         assert_eq!(a.visible().len(), 3);
         let id = a.task().unwrap().id;
         a.key(KeyEvent::from(K::Enter));
-        assert_eq!(a.view(), View::Today);
+        assert_eq!(a.view(), View::Dashboard);
         assert_eq!(a.task().unwrap().id, id);
         assert!(a.preview_focus);
+        a.key(KeyEvent::from(K::Esc));
+        assert_eq!(a.view(), View::Dashboard);
+        assert_eq!(a.task().unwrap().id, id);
+        assert!(!a.preview_focus);
     }
     #[test]
     fn dashboard_checks_habits_from_its_panel() {
