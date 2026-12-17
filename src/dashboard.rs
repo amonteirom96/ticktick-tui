@@ -19,6 +19,8 @@ pub struct Dash<'a> {
     pub yesterday_loading: bool,
     /// Selected habit while the habits panel has the cursor.
     pub habit_cursor: Option<usize>,
+    /// Selected task while the done-today panel has the cursor.
+    pub done_cursor: Option<usize>,
 }
 
 struct Palette {
@@ -32,10 +34,13 @@ struct Palette {
     heading: Color,
 }
 
-pub const HINTS: &str = "j/k move · x / Space done · Enter open · a add · Tab habits · s timer · t activity · n next";
-pub const HABIT_HINTS: &str = "j/k move · x / Space check habit · Tab back to tasks · s timer";
+pub const HINTS: &str =
+    "j/k move · x / Space done · Enter open · a add · Tab habits · s timer · t activity · n next";
+pub const HABIT_HINTS: &str =
+    "j/k move · x / Space check habit · Tab done today · Esc tasks · s timer";
+pub const DONE_HINTS: &str = "j/k move · x / Space reopen · Tab back to tasks · s timer";
 
-fn completed_on(data: &Snapshot, day: NaiveDate) -> Vec<&Task> {
+pub fn completed_on(data: &Snapshot, day: NaiveDate) -> Vec<&Task> {
     let mut tasks: Vec<&Task> = data
         .completed
         .iter()
@@ -296,7 +301,9 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
     }
 
     f.render_widget(
-        Paragraph::new(if dash.habit_cursor.is_some() {
+        Paragraph::new(if dash.done_cursor.is_some() {
+            DONE_HINTS
+        } else if dash.habit_cursor.is_some() {
             HABIT_HINTS
         } else if (area.width as usize) < HINTS.width() {
             "Space done · Enter open · s timer · t activity"
@@ -321,10 +328,18 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
     .split(parts[2]);
 
     // Left column: today's tasks, then what is already done.
-    let done_height = if done_today.is_empty() {
-        3
+    // The focused list takes the room; the other shrinks to its content (up to a third).
+    let small = |n: usize| (n as u16 + 2).min(cols[0].height / 3).max(3);
+    let (tasks_size, done_size) = if dash.done_cursor.is_some() {
+        (
+            Constraint::Length(small(dash.rows.len())),
+            Constraint::Min(4),
+        )
     } else {
-        (done_today.len() as u16 + 2).min(cols[0].height / 3).max(3)
+        (
+            Constraint::Min(4),
+            Constraint::Length(small(done_today.len())),
+        )
     };
     let habits_height = if habits.is_empty() {
         0
@@ -332,9 +347,9 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
         (habits.len() as u16 + 2).min(10)
     };
     let left = Layout::vertical([
-        Constraint::Min(4),
+        tasks_size,
         Constraint::Length(if wide { 0 } else { habits_height }),
-        Constraint::Length(done_height),
+        done_size,
     ])
     .spacing(1)
     .split(cols[0]);
@@ -349,6 +364,7 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
         data,
         "DONE TODAY",
         "Nothing completed yet · x on a task to close it",
+        dash.done_cursor,
         &p,
         theme,
     );
@@ -388,7 +404,17 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
     } else {
         "History unavailable · r to retry"
     };
-    draw_done(f, right[3], &yesterday_done, data, &title, empty, &p, theme);
+    draw_done(
+        f,
+        right[3],
+        &yesterday_done,
+        data,
+        &title,
+        empty,
+        None,
+        &p,
+        theme,
+    );
 }
 
 fn draw_tasks(
@@ -400,7 +426,10 @@ fn draw_tasks(
     today: NaiveDate,
 ) {
     let data = dash.data;
-    let block = wellness::shell(&format!("TODAY · {}", dash.rows.len()), theme);
+    let mut block = wellness::shell(&format!("TODAY · {}", dash.rows.len()), theme);
+    if dash.focused {
+        block = block.border_style(Style::default().fg(p.accent));
+    }
     let inner = block.inner(area);
     if dash.rows.is_empty() {
         f.render_widget(block, area);
@@ -500,10 +529,14 @@ fn draw_done(
     data: &Snapshot,
     title: &str,
     empty: &str,
+    cursor: Option<usize>,
     p: &Palette,
     theme: &config::Theme,
 ) {
-    let block = wellness::shell(title, theme);
+    let mut block = wellness::shell(title, theme);
+    if cursor.is_some() {
+        block = block.border_style(Style::default().fg(p.accent));
+    }
     let inner = block.inner(area);
     f.render_widget(block, area);
     if tasks.is_empty() {
@@ -516,6 +549,10 @@ fn draw_done(
         return;
     }
     let rows = inner.height as usize;
+    let cursor = cursor.map(|c| c.min(tasks.len() - 1));
+    // With the cursor here the list scrolls to keep it visible.
+    let skip = cursor.map_or(0, |c| (c + 2).saturating_sub(rows));
+    let tasks = &tasks[skip.min(tasks.len() - 1)..];
     let mut lines: Vec<Line> = tasks
         .iter()
         .take(if tasks.len() > rows {
@@ -523,14 +560,19 @@ fn draw_done(
         } else {
             rows
         })
-        .map(|t| {
+        .enumerate()
+        .map(|(i, t)| {
             let time = local_time(completed_time(t), data).unwrap_or_default();
             let width = (inner.width as usize).saturating_sub(time.width() + 5);
             Line::from(vec![
                 Span::styled(" ✓ ", Style::default().fg(p.success)),
                 Span::styled(fit(&t.title, width), Style::default().fg(p.fg)),
             ])
-            .style(Style::default())
+            .style(if cursor == Some(i + skip) {
+                Style::default().bg(p.selection)
+            } else {
+                Style::default()
+            })
         })
         .collect();
     let times: Vec<Line> = tasks

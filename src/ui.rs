@@ -213,6 +213,8 @@ struct App {
     yesterday_requested: Option<chrono::NaiveDate>,
     /// Dashboard: selected habit while the habits panel has the cursor (Tab switches panels).
     habit_cursor: Option<usize>,
+    /// Dashboard: selected task while the done-today panel has the cursor.
+    done_cursor: Option<usize>,
     tx: Option<Sender<Job>>,
     rx: Option<Receiver<sync::Event>>,
 }
@@ -1889,6 +1891,7 @@ impl App {
         }
         if self.view() != View::Dashboard || self.projects_focus {
             self.habit_cursor = None;
+            self.done_cursor = None;
         }
         if self.view() == View::Dashboard
             && !self.projects_focus
@@ -1896,6 +1899,31 @@ impl App {
             && !self.global_search
         {
             let habits = crate::wellness::habits(&self.data).len();
+            if let Some(cursor) = self.done_cursor {
+                let done = crate::dashboard::completed_on(&self.data, sidebar::today(&self.data));
+                let last = done.len().saturating_sub(1);
+                let task = done.get(cursor.min(last)).map(|t| (*t).clone());
+                match key.code {
+                    K::Char('j') | K::Down => self.done_cursor = Some((cursor + 1).min(last)),
+                    K::Char('k') | K::Up => {
+                        self.done_cursor = Some(cursor.min(last).saturating_sub(1))
+                    }
+                    K::Char('x' | ' ') => {
+                        if let Some(task) = task {
+                            self.send(Job::Reopen(task));
+                        }
+                    }
+                    K::Tab | K::BackTab | K::Esc => self.done_cursor = None,
+                    K::Char('s' | 'q' | ':' | 'r' | '?' | 'b' | '<' | '>' | '1' | '2') => {}
+                    _ => return false,
+                }
+                if !matches!(
+                    key.code,
+                    K::Char('s' | 'q' | ':' | 'r' | '?' | 'b' | '<' | '>' | '1' | '2')
+                ) {
+                    return false;
+                }
+            }
             if let Some(cursor) = self.habit_cursor {
                 let cursor = cursor.min(habits.saturating_sub(1));
                 match key.code {
@@ -1904,11 +1932,15 @@ impl App {
                     }
                     K::Char('k') | K::Up => self.habit_cursor = Some(cursor.saturating_sub(1)),
                     K::Char('x' | ' ') | K::Enter => self.toggle_habit(cursor),
-                    K::Tab | K::BackTab | K::Esc => self.habit_cursor = None,
+                    K::Esc => self.habit_cursor = None,
+                    K::Tab | K::BackTab => {
+                        self.habit_cursor = None;
+                        self.done_cursor = Some(0);
+                    }
                     // Timer, navigation and global commands keep working from the habits panel.
                     K::Char(
-                        'n' | 's' | 't' | 'h' | 'q' | ':' | 'r' | '?' | 'a' | 'b' | '<' | '>'
-                        | '1' | '2',
+                        'n' | 's' | 't' | 'h' | 'q' | ':' | 'r' | '?' | 'a' | 'b' | '<' | '>' | '1'
+                        | '2',
                     )
                     | K::Left => {}
                     _ => return false,
@@ -1957,7 +1989,7 @@ impl App {
                     if habits > 0 {
                         self.habit_cursor = Some(0);
                     } else {
-                        self.message = "No habits scheduled for today.".into();
+                        self.done_cursor = Some(0);
                     }
                     return false;
                 }
@@ -2520,6 +2552,7 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
         last_sync: Instant::now(),
         yesterday_requested: None,
         habit_cursor: None,
+        done_cursor: None,
         tx,
         rx,
     };
@@ -4067,7 +4100,10 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                     timer: &app.timer,
                     rows: &dashboard_rows,
                     selected: app.selected,
-                    focused: !app.projects_focus && app.habit_cursor.is_none(),
+                    focused: !app.projects_focus
+                        && app.habit_cursor.is_none()
+                        && app.done_cursor.is_none(),
+                    done_cursor: app.done_cursor.filter(|_| !app.projects_focus),
                     habit_cursor: app.habit_cursor.filter(|_| !app.projects_focus),
                     yesterday_loading: app.report_loading.contains_key(&yesterday),
                 },
@@ -4810,6 +4846,7 @@ mod tests {
             last_sync: Instant::now(),
             yesterday_requested: None,
             habit_cursor: None,
+            done_cursor: None,
             tx: None,
             rx: None,
         };
@@ -4961,6 +4998,41 @@ mod tests {
         assert!(!a.preview_focus);
     }
     #[test]
+    fn dashboard_reopens_task_from_done_today() {
+        let mut a = app();
+        a.data.time_zone = Some("UTC".into());
+        let today = sidebar::today(&a.data);
+        let mut task = Task {
+            id: "done".into(),
+            project_id: "p".into(),
+            title: "Shipped".into(),
+            status: 2,
+            ..Default::default()
+        };
+        task.extra.insert(
+            "completedTime".into(),
+            today
+                .format("%Y-%m-%dT10:00:00.000+0000")
+                .to_string()
+                .into(),
+        );
+        a.data.completed.push(task);
+        a.confirmed = a.data.clone();
+        a.project = 0;
+        a.key(KeyEvent::from(K::Tab));
+        assert_eq!(a.done_cursor, Some(0));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|f| draw(f, &mut a, &Config::default()))
+            .unwrap();
+        press(&mut a, 'x');
+        assert!(a.data.completed.is_empty());
+        assert!(a.data.tasks.iter().any(|t| t.id == "done" && t.status == 0));
+        terminal
+            .draw(|f| draw(f, &mut a, &Config::default()))
+            .unwrap();
+    }
+    #[test]
     fn dashboard_checks_habits_from_its_panel() {
         let mut a = app();
         a.data.habits = vec![
@@ -5001,7 +5073,9 @@ mod tests {
         press(&mut a, 'x');
         assert!(!crate::wellness::habit_done(&a.data, &second));
         a.key(KeyEvent::from(K::Tab));
-        assert_eq!(a.habit_cursor, None);
+        assert_eq!((a.habit_cursor, a.done_cursor), (None, Some(0)));
+        a.key(KeyEvent::from(K::Tab));
+        assert_eq!(a.done_cursor, None);
     }
     #[test]
     fn space_toggles_habit_completion() {
