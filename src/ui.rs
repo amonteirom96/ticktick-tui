@@ -211,8 +211,8 @@ struct App {
     last_sync: Instant,
     /// Day whose history the dashboard already requested for its "yesterday" panel.
     yesterday_requested: Option<chrono::NaiveDate>,
-    /// Dashboard: selected habit while the habits panel has the cursor (Tab switches panels).
-    habit_cursor: Option<usize>,
+    /// Dashboard / Focus: the focus note panel has the cursor and receives typing (Tab enters).
+    note_focus: bool,
     /// Dashboard: selected task while the done-today panel has the cursor.
     done_cursor: Option<usize>,
     tx: Option<Sender<Job>>,
@@ -1808,6 +1808,26 @@ impl App {
             }
             return false;
         }
+        if self.note_focus {
+            // The note panel takes all typing; the note goes out with the next saved session.
+            let dashboard = self.view() == View::Dashboard;
+            let note = self.timer.note_mut();
+            match key.code {
+                K::Char('u') if key.modifiers.contains(M::CONTROL) => note.clear(),
+                K::Char(c) if note.chars().count() < 5000 => note.push(c),
+                K::Backspace => drop(note.pop()),
+                K::Enter if note.chars().count() < 5000 => note.push('\n'),
+                K::Esc | K::Tab | K::BackTab => {
+                    self.note_focus = false;
+                    if dashboard && matches!(key.code, K::Tab | K::BackTab) {
+                        self.done_cursor = Some(0);
+                    }
+                    self.persist_timer();
+                }
+                _ => (),
+            }
+            return false;
+        }
         if key.code == K::Char('l') && self.pending == 'f' {
             if self.global_search {
                 self.exit_global_search();
@@ -1890,7 +1910,6 @@ impl App {
             return false;
         }
         if self.view() != View::Dashboard || self.projects_focus {
-            self.habit_cursor = None;
             self.done_cursor = None;
         }
         if self.view() == View::Dashboard
@@ -1898,7 +1917,6 @@ impl App {
             && !self.preview_focus
             && !self.global_search
         {
-            let habits = crate::wellness::habits(&self.data).len();
             if let Some(cursor) = self.done_cursor {
                 let done = crate::dashboard::completed_on(&self.data, sidebar::today(&self.data));
                 let last = done.len().saturating_sub(1);
@@ -1920,40 +1938,6 @@ impl App {
                 if !matches!(
                     key.code,
                     K::Char('s' | 'q' | ':' | 'r' | '?' | 'b' | '<' | '>' | '1' | '2')
-                ) {
-                    return false;
-                }
-            }
-            if let Some(cursor) = self.habit_cursor {
-                let cursor = cursor.min(habits.saturating_sub(1));
-                match key.code {
-                    K::Char('j') | K::Down => {
-                        self.habit_cursor = Some((cursor + 1).min(habits.saturating_sub(1)))
-                    }
-                    K::Char('k') | K::Up => self.habit_cursor = Some(cursor.saturating_sub(1)),
-                    K::Char('x' | ' ') | K::Enter => self.toggle_habit(cursor),
-                    K::Esc => self.habit_cursor = None,
-                    K::Tab | K::BackTab => {
-                        self.habit_cursor = None;
-                        self.done_cursor = Some(0);
-                    }
-                    // Timer, navigation and global commands keep working from the habits panel.
-                    K::Char(
-                        'n' | 's' | 't' | 'h' | 'q' | ':' | 'r' | '?' | 'a' | 'b' | '<' | '>' | '1'
-                        | '2',
-                    )
-                    | K::Left => {}
-                    _ => return false,
-                }
-                if matches!(
-                    key.code,
-                    K::Char('j' | 'k' | 'x' | ' ')
-                        | K::Down
-                        | K::Up
-                        | K::Enter
-                        | K::Tab
-                        | K::BackTab
-                        | K::Esc
                 ) {
                     return false;
                 }
@@ -1986,11 +1970,7 @@ impl App {
                     return false;
                 }
                 K::Tab | K::BackTab => {
-                    if habits > 0 {
-                        self.habit_cursor = Some(0);
-                    } else {
-                        self.done_cursor = Some(0);
-                    }
+                    self.note_focus = true;
                     return false;
                 }
                 K::Char('v' | 'J' | 'K' | 'H' | 'L' | 'F' | 'z' | '/') => return false,
@@ -2033,6 +2013,10 @@ impl App {
                         self.pick = 0;
                         self.input.clear();
                         self.input_cursor = 0;
+                        return false;
+                    }
+                    K::Tab | K::BackTab => {
+                        self.note_focus = true;
                         return false;
                     }
                     K::Char('c') => {
@@ -2551,7 +2535,7 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
         count: String::new(),
         last_sync: Instant::now(),
         yesterday_requested: None,
-        habit_cursor: None,
+        note_focus: false,
         done_cursor: None,
         tx,
         rx,
@@ -2766,7 +2750,11 @@ pub fn run(mut config: Config, api: Option<Api>, demo: bool) -> Result<()> {
                         && matches!(app.cursor_action(), Some(Action::Subtask(_))))
             {
                 app.preview_action(&config.theme, matches!(key.code, K::Enter | K::Char('l')));
-            } else if app.mode == Mode::Normal && !app.global_search && key.code == K::Char('i') {
+            } else if app.mode == Mode::Normal
+                && !app.global_search
+                && !app.note_focus
+                && key.code == K::Char('i')
+            {
                 if let Some(mut t) = app.task() {
                     disable_raw_mode()?;
                     execute!(io::stdout(), LeaveAlternateScreen)?;
@@ -4100,11 +4088,9 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                     timer: &app.timer,
                     rows: &dashboard_rows,
                     selected: app.selected,
-                    focused: !app.projects_focus
-                        && app.habit_cursor.is_none()
-                        && app.done_cursor.is_none(),
+                    focused: !app.projects_focus && !app.note_focus && app.done_cursor.is_none(),
                     done_cursor: app.done_cursor.filter(|_| !app.projects_focus),
-                    habit_cursor: app.habit_cursor.filter(|_| !app.projects_focus),
+                    note_focus: app.note_focus,
                     yesterday_loading: app.report_loading.contains_key(&yesterday),
                 },
                 t,
@@ -4117,6 +4103,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
                 &app.data,
                 &app.timer,
                 app.selected,
+                app.note_focus,
                 t,
             );
         } else if app.view() == View::Report {
@@ -4226,7 +4213,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
         }
         _ => {
             if matches!(app.view(), View::Focus) {
-                " FOCUS  Space start/pause · t activity · c durations · n next phase · s stop/save · p/w mode · h lists".into()
+                " FOCUS  Space start/pause · t activity · Tab note · c durations · n next phase · s stop/save · p/w mode · h lists".into()
             } else if app.view() == View::Habits {
                 " HABITS  j/k scroll · Space complete/reset · h lists · r sync · ? help".into()
             } else if app.preview_focus {
@@ -4524,7 +4511,7 @@ fn draw_main(f: &mut Frame, app: &App, c: &Config) {
     if app.mode == Mode::Help {
         let area = centered(f.area(), 84, 36);
         f.render_widget(Clear, area);
-        f.render_widget(Paragraph::new("\nNAVIGATION\nh / l, Tab     Lists → tasks → card\n1 / 2 / 3      Focus lists / tasks / card\nj / k, 5j      Navigate with counts       gg / G    First / last\nCtrl-d / u     Scroll down / up 10 lines  Enter     Open task card\nEsc / h        Back to tasks              F         Zoom card\n< / >          Resize lists column\nb              Show / hide lists\n\nTASKS\na / o          New task                   A         New subtask\nza / zo / zc   Toggle / expand / collapse tree\ncc             Rename                     i         Edit in Vim/$EDITOR\nv + j/k        Select (v/Esc exits)       J / K     Move task/selection ↓ / ↑\nH / L          Outdent / nest under previous task\nm              Move to another list       D / R     Due date / reminders\nx / Space      Complete / reopen task     dd        Delete (confirm with y)\nzh             Show / hide completed tasks\np              Cycle priority             /         Search this list\nff             Global search (Enter applies; o opens result; q closes)\nfl             Go to view or list (filter; Enter or Ctrl-l selects)\n\nPREVIEW\nj / k, ] / [   Next / previous checkbox or subtask; otherwise scroll\nCtrl-d / u     Scroll text 10 lines\nSpace / x      Toggle checkbox/checklist item or complete subtask\nEnter          Toggle checkbox / open subtask (l also opens)\na / o / O      New item: end / below / above; paste multiple lines\nJ / K          Move item ↓ / ↑            u         Undo last edit\ncc / dd        Rename / delete item, checkbox or subtask\ngs             Item ↔ subtask             gx        Open link\nzh             Show / hide completed items\n\nREPORT\n[ / ]          Previous / next day        t         Today\n:report YYYY-MM-DD  Choose a date\n\nHABITS AND FOCUS\nSpace / x      Complete / reset habit\np / w          Pomodoro / Stopwatch (in Focus)\nSpace / Enter  Start / pause local timer\nt              Choose activity            c         Focus / break durations\nn              Next Pomodoro phase        s         Stop and save session\n:focus-retry   Retry pending upload after checking history\n\nCOMMANDS\n:token         Configure API token        :subtask  New subtask\n:theme dark    Dark theme                 :theme light  Light theme\n:sync / :w     Sync                       :config   Configuration path\n:noh           Clear search               :q / q    Quit\n\nPress any key to close help.").style(Style::default().bg(panel).fg(fg)).wrap(Wrap{trim:false}).block(block(" Shortcuts ".into(),true).padding(Padding::horizontal(2))),area);
+        f.render_widget(Paragraph::new("\nNAVIGATION\nh / l, Tab     Lists → tasks → card\n1 / 2 / 3      Focus lists / tasks / card\nj / k, 5j      Navigate with counts       gg / G    First / last\nCtrl-d / u     Scroll down / up 10 lines  Enter     Open task card\nEsc / h        Back to tasks              F         Zoom card\n< / >          Resize lists column\nb              Show / hide lists\n\nTASKS\na / o          New task                   A         New subtask\nza / zo / zc   Toggle / expand / collapse tree\ncc             Rename                     i         Edit in Vim/$EDITOR\nv + j/k        Select (v/Esc exits)       J / K     Move task/selection ↓ / ↑\nH / L          Outdent / nest under previous task\nm              Move to another list       D / R     Due date / reminders\nx / Space      Complete / reopen task     dd        Delete (confirm with y)\nzh             Show / hide completed tasks\np              Cycle priority             /         Search this list\nff             Global search (Enter applies; o opens result; q closes)\nfl             Go to view or list (filter; Enter or Ctrl-l selects)\n\nPREVIEW\nj / k, ] / [   Next / previous checkbox or subtask; otherwise scroll\nCtrl-d / u     Scroll text 10 lines\nSpace / x      Toggle checkbox/checklist item or complete subtask\nEnter          Toggle checkbox / open subtask (l also opens)\na / o / O      New item: end / below / above; paste multiple lines\nJ / K          Move item ↓ / ↑            u         Undo last edit\ncc / dd        Rename / delete item, checkbox or subtask\ngs             Item ↔ subtask             gx        Open link\nzh             Show / hide completed items\n\nREPORT\n[ / ]          Previous / next day        t         Today\n:report YYYY-MM-DD  Choose a date\n\nHABITS AND FOCUS\nSpace / x      Complete / reset habit\np / w          Pomodoro / Stopwatch (in Focus)\nSpace / Enter  Start / pause local timer\nt              Choose activity            c         Focus / break durations\nTab            Write the focus note (Dashboard / Focus; sent with the session)\nn              Next Pomodoro phase        s         Stop and save session\n:focus-retry   Retry pending upload after checking history\n\nCOMMANDS\n:token         Configure API token        :subtask  New subtask\n:theme dark    Dark theme                 :theme light  Light theme\n:sync / :w     Sync                       :config   Configuration path\n:noh           Clear search               :q / q    Quit\n\nPress any key to close help.").style(Style::default().bg(panel).fg(fg)).wrap(Wrap{trim:false}).block(block(" Shortcuts ".into(),true).padding(Padding::horizontal(2))),area);
     }
     if app.quitting {
         let area = centered(f.area(), 44, 5);
@@ -4845,7 +4832,7 @@ mod tests {
             count: String::new(),
             last_sync: Instant::now(),
             yesterday_requested: None,
-            habit_cursor: None,
+            note_focus: false,
             done_cursor: None,
             tx: None,
             rx: None,
@@ -5020,6 +5007,7 @@ mod tests {
         a.confirmed = a.data.clone();
         a.project = 0;
         a.key(KeyEvent::from(K::Tab));
+        a.key(KeyEvent::from(K::Tab));
         assert_eq!(a.done_cursor, Some(0));
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         terminal
@@ -5033,47 +5021,34 @@ mod tests {
             .unwrap();
     }
     #[test]
-    fn dashboard_checks_habits_from_its_panel() {
+    fn dashboard_tab_types_the_focus_note() {
         let mut a = app();
-        a.data.habits = vec![
-            serde_json::json!({"id":"h1","name":"Ler","goal":1.0,"repeatRule":"RRULE:FREQ=DAILY"}),
-            serde_json::json!({"id":"h2","name":"Correr","goal":1.0,"repeatRule":"RRULE:FREQ=DAILY"}),
-        ];
-        a.confirmed = a.data.clone();
         a.project = 0;
-        let (first, second) = (a.data.habits[0].clone(), a.data.habits[1].clone());
-        a.key(KeyEvent::from(K::Tab));
-        assert_eq!(a.habit_cursor, Some(0));
-        press(&mut a, 'j');
-        press(&mut a, 'j');
-        assert_eq!(a.habit_cursor, Some(1));
-        press(&mut a, 'x');
-        assert!(crate::wellness::habit_done(&a.data, &second));
-        assert!(!crate::wellness::habit_done(&a.data, &first));
         let tasks = a.data.tasks.len();
-        press(&mut a, 'd');
-        press(&mut a, 'd');
+        a.key(KeyEvent::from(K::Tab));
+        for c in "dd x".chars() {
+            press(&mut a, c);
+        }
+        a.key(KeyEvent::from(K::Enter));
+        assert!(a.note_focus && a.view() == View::Dashboard);
+        assert_eq!(a.timer.note_mut().as_str(), "dd x\n");
         assert!(a.mode == Mode::Normal && a.data.tasks.len() == tasks);
-        let mut screen = String::new();
         for (w, h) in [(140, 40), (70, 30)] {
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
             terminal
                 .draw(|f| draw(f, &mut a, &Config::default()))
                 .unwrap();
-            screen = terminal
+            let screen: String = terminal
                 .backend()
                 .buffer()
                 .content()
                 .iter()
                 .map(|c| c.symbol())
                 .collect();
-            assert!(screen.contains("Correr") && screen.contains("HABITS · 1/2"));
+            assert!(screen.contains("FOCUS NOTE") && screen.contains("dd x"));
         }
-        assert!(!screen.is_empty());
-        press(&mut a, 'x');
-        assert!(!crate::wellness::habit_done(&a.data, &second));
         a.key(KeyEvent::from(K::Tab));
-        assert_eq!((a.habit_cursor, a.done_cursor), (None, Some(0)));
+        assert_eq!((a.note_focus, a.done_cursor), (false, Some(0)));
         a.key(KeyEvent::from(K::Tab));
         assert_eq!(a.done_cursor, None);
     }

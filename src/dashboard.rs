@@ -17,8 +17,8 @@ pub struct Dash<'a> {
     pub focused: bool,
     /// Yesterday's history was requested and has not arrived yet.
     pub yesterday_loading: bool,
-    /// Selected habit while the habits panel has the cursor.
-    pub habit_cursor: Option<usize>,
+    /// The focus note panel has the cursor and receives typing.
+    pub note_focus: bool,
     /// Selected task while the done-today panel has the cursor.
     pub done_cursor: Option<usize>,
 }
@@ -35,9 +35,9 @@ struct Palette {
 }
 
 pub const HINTS: &str =
-    "j/k move · x / Space done · Enter open · a add · Tab habits · s timer · t activity · n next";
-pub const HABIT_HINTS: &str =
-    "j/k move · x / Space check habit · Tab done today · Esc tasks · s timer";
+    "j/k move · x / Space done · Enter open · a add · Tab note · s timer · t activity · n next";
+pub const NOTE_HINTS: &str =
+    "type the focus note · Enter new line · Esc tasks · Tab done today · Ctrl-u clear";
 pub const DONE_HINTS: &str = "j/k move · x / Space reopen · Tab back to tasks · s timer";
 
 pub fn completed_on(data: &Snapshot, day: NaiveDate) -> Vec<&Task> {
@@ -150,11 +150,6 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
     let focus_today = focus::summarize(today, data, &data.focus_records).unwrap_or_default();
     let focus_seconds: u64 = focus_today.iter().map(|t| t.seconds).sum();
     let yesterday_focus = data.focus_days.iter().find(|d| d.day == yesterday);
-    let habits = wellness::habits(data);
-    let habits_done = habits
-        .iter()
-        .filter(|h| wellness::habit_done(data, h))
-        .count();
 
     let parts = Layout::vertical([
         Constraint::Length(2),
@@ -219,7 +214,7 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
 
     // Stat tiles.
     if parts[1].height > 0 {
-        let tiles = Layout::horizontal([Constraint::Ratio(1, 4); 4])
+        let tiles = Layout::horizontal([Constraint::Ratio(1, 3); 3])
             .spacing(1)
             .split(parts[1]);
         let yesterday_seconds = yesterday_focus.map(|d| d.totals.iter().map(|t| t.seconds).sum());
@@ -276,35 +271,13 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
             ),
             p.accent,
         );
-        tile(
-            f,
-            tiles[3],
-            "HABITS",
-            if habits.is_empty() {
-                "—".into()
-            } else {
-                format!("{habits_done}/{}", habits.len())
-            },
-            if habits.is_empty() {
-                "none today".into()
-            } else if habits_done == habits.len() {
-                "all checked ✓".into()
-            } else {
-                format!("{} to go", habits.len() - habits_done)
-            },
-            if !habits.is_empty() && habits_done == habits.len() {
-                p.success
-            } else {
-                p.fg
-            },
-        );
     }
 
     f.render_widget(
         Paragraph::new(if dash.done_cursor.is_some() {
             DONE_HINTS
-        } else if dash.habit_cursor.is_some() {
-            HABIT_HINTS
+        } else if dash.note_focus {
+            NOTE_HINTS
         } else if (area.width as usize) < HINTS.width() {
             "Space done · Enter open · s timer · t activity"
         } else {
@@ -341,21 +314,17 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
             Constraint::Length(small(done_today.len())),
         )
     };
-    let habits_height = if habits.is_empty() {
-        0
-    } else {
-        (habits.len() as u16 + 2).min(10)
-    };
+    let note_height = 5;
     let left = Layout::vertical([
         tasks_size,
-        Constraint::Length(if wide { 0 } else { habits_height }),
+        Constraint::Length(if wide { 0 } else { note_height }),
         done_size,
     ])
     .spacing(1)
     .split(cols[0]);
     draw_tasks(f, left[0], dash, &p, theme, today);
     if !wide {
-        draw_habits(f, left[1], &habits, dash, &p, theme);
+        wellness::draw_note(f, left[1], dash.timer, dash.note_focus, theme);
     }
     draw_done(
         f,
@@ -376,14 +345,14 @@ pub fn draw(f: &mut Frame, area: Rect, dash: &Dash, theme: &config::Theme) {
     let lists_height = (focus_today.len().max(1) as u16 + 2).min(8);
     let right = Layout::vertical([
         Constraint::Length(timer_height),
-        Constraint::Length(habits_height),
+        Constraint::Length(note_height),
         Constraint::Length(lists_height),
         Constraint::Min(3),
     ])
     .spacing(1)
     .split(cols[1]);
     draw_timer(f, right[0], dash, &p, theme);
-    draw_habits(f, right[1], &habits, dash, &p, theme);
+    wellness::draw_note(f, right[1], dash.timer, dash.note_focus, theme);
     draw_focus_lists(f, right[2], &focus_today, data, &p, theme);
     let yesterday_done = completed_on(data, yesterday);
     let title = format!(
@@ -770,72 +739,4 @@ fn draw_focus_lists(
         })
         .collect::<Vec<_>>();
     f.render_widget(Paragraph::new(lines), inner);
-}
-
-fn draw_habits(
-    f: &mut Frame,
-    area: Rect,
-    habits: &[&serde_json::Value],
-    dash: &Dash,
-    p: &Palette,
-    theme: &config::Theme,
-) {
-    if area.height == 0 || habits.is_empty() {
-        return;
-    }
-    let data = dash.data;
-    let done = habits
-        .iter()
-        .filter(|h| wellness::habit_done(data, h))
-        .count();
-    let focused = dash.habit_cursor.is_some();
-    let block = wellness::shell(
-        &format!(
-            "HABITS · {done}/{}{}",
-            habits.len(),
-            if focused { "" } else { " · Tab to check" }
-        ),
-        theme,
-    )
-    .border_style(Style::default().fg(if focused {
-        p.accent
-    } else {
-        preview::color(&theme.border)
-    }));
-    let width = block.inner(area).width.saturating_sub(4) as usize;
-    let items = habits
-        .iter()
-        .map(|habit| {
-            let checked = wellness::habit_done(data, habit);
-            let name = habit["name"].as_str().unwrap_or("Habit");
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    if checked { " ✓ " } else { " ○ " },
-                    Style::default().fg(if checked { p.success } else { p.muted }),
-                ),
-                Span::styled(
-                    fit(name, width),
-                    if checked {
-                        Style::default()
-                            .fg(p.muted)
-                            .add_modifier(Modifier::CROSSED_OUT)
-                    } else {
-                        Style::default().fg(p.fg)
-                    },
-                ),
-            ]))
-        })
-        .collect::<Vec<_>>();
-    let mut state = ListState::default().with_selected(
-        dash.habit_cursor
-            .map(|i| i.min(habits.len().saturating_sub(1))),
-    );
-    f.render_stateful_widget(
-        List::new(items)
-            .block(block)
-            .highlight_symbol("▎")
-            .highlight_style(Style::default().bg(p.selection).fg(p.accent)),
-        area,
-        &mut state,
-    );
 }

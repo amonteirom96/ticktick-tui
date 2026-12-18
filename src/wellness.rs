@@ -36,6 +36,8 @@ pub struct Timer {
     short: u64,
     long: u64,
     task: Option<FocusTask>,
+    /// Typed by the user; sent with the next saved focus session.
+    note: String,
     session: Option<upload::Session>,
     uploads: Vec<FocusUpload>,
     account: Option<String>,
@@ -52,6 +54,7 @@ impl Default for Timer {
             short: 5,
             long: 15,
             task: None,
+            note: String::new(),
             session: None,
             uploads: Vec::new(),
             account: None,
@@ -64,6 +67,9 @@ impl Timer {
     }
     pub fn task(&self) -> Option<&FocusTask> {
         self.task.as_ref()
+    }
+    pub fn note_mut(&mut self) -> &mut String {
+        &mut self.note
     }
     pub fn set_task(&mut self, task: Option<FocusTask>) {
         // Same task re-picked: refresh title/list without restarting the session.
@@ -439,6 +445,7 @@ fn heading(f: &mut Frame, area: Rect, data: &Snapshot, title: &str, theme: &conf
         area,
     );
 }
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     f: &mut Frame,
     area: Rect,
@@ -446,13 +453,91 @@ pub fn draw(
     data: &Snapshot,
     timer: &Timer,
     selected: usize,
+    note_focus: bool,
     theme: &config::Theme,
 ) {
     if *view == View::Habits {
         draw_habits(f, area, data, selected, theme);
     } else {
-        draw_focus(f, area, data, timer, selected, theme);
+        draw_focus(f, area, data, timer, selected, note_focus, theme);
     }
+}
+/// Note sent to TickTick with the current focus session; shared by the dashboard and Focus.
+pub(crate) fn draw_note(
+    f: &mut Frame,
+    area: Rect,
+    timer: &Timer,
+    focused: bool,
+    theme: &config::Theme,
+) {
+    if area.height < 3 {
+        return;
+    }
+    let block = shell(
+        if focused {
+            "FOCUS NOTE · Esc / Tab done · Ctrl-u clear"
+        } else {
+            "FOCUS NOTE · Tab to write"
+        },
+        theme,
+    )
+    .border_style(Style::default().fg(preview::color(if focused {
+        &theme.accent
+    } else {
+        &theme.border
+    })));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let style = |muted| {
+        Style::default().fg(preview::color(if muted {
+            &theme.muted
+        } else {
+            &theme.foreground
+        }))
+    };
+    if timer.note.is_empty() && !focused {
+        f.render_widget(
+            Paragraph::new(" Saved with this focus session").style(style(true)),
+            inner,
+        );
+        return;
+    }
+    // Wrapped by character so the terminal cursor lands exactly after the last one.
+    let width = inner.width.saturating_sub(2).max(1) as usize;
+    let mut lines = vec![String::new()];
+    for ch in timer.note.chars() {
+        let last = lines.last_mut().unwrap();
+        if ch == '\n' {
+            lines.push(String::new());
+        } else if unicode_width::UnicodeWidthStr::width(last.as_str())
+            + unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
+            > width
+        {
+            lines.push(ch.into());
+        } else {
+            last.push(ch);
+        }
+    }
+    // Keep the end of a long note (where typing happens) in view.
+    let skip = lines.len().saturating_sub(inner.height as usize);
+    if focused {
+        f.set_cursor_position((
+            inner.x
+                + 1
+                + unicode_width::UnicodeWidthStr::width(lines.last().unwrap().as_str()) as u16,
+            inner.y + (lines.len() - skip - 1) as u16,
+        ));
+    }
+    f.render_widget(
+        Paragraph::new(
+            lines[skip..]
+                .iter()
+                .map(|l| Line::from(format!(" {l}")))
+                .collect::<Vec<_>>(),
+        )
+        .style(style(false)),
+        inner,
+    );
 }
 fn draw_habits(f: &mut Frame, area: Rect, data: &Snapshot, selected: usize, theme: &config::Theme) {
     let accent = preview::color(&theme.accent);
@@ -702,6 +787,7 @@ fn draw_focus(
     data: &Snapshot,
     timer: &Timer,
     selected: usize,
+    note_focus: bool,
     theme: &config::Theme,
 ) {
     let accent = preview::color(&theme.accent);
@@ -736,7 +822,7 @@ fn draw_focus(
         .alignment(Alignment::Center),
         parts[0],
     );
-    f.render_widget(Paragraph::new("Space start / pause   t activity   c durations   n next phase   s stop/save   p / w mode").alignment(Alignment::Center).style(Style::default().fg(muted)), parts[2]);
+    f.render_widget(Paragraph::new("Space start / pause   t activity   Tab note   c durations   n next phase   s stop/save   p / w mode").alignment(Alignment::Center).style(Style::default().fg(muted)), parts[2]);
     let dashboard = Layout::vertical([
         Constraint::Length(if area.height >= 24 {
             12
@@ -745,11 +831,13 @@ fn draw_focus(
         } else {
             5
         }),
-        Constraint::Length(if area.height >= 24 { 6 } else { 0 }),
+        Constraint::Length(if area.height >= 20 { 4 } else { 0 }),
+        Constraint::Length(if area.height >= 28 { 6 } else { 0 }),
         Constraint::Min(0),
     ])
     .spacing(1)
     .split(parts[1]);
+    draw_note(f, dashboard[1], timer, note_focus, theme);
     let phase = timer.phase();
     let title = match (timer.pomodoro, timer.target()) {
         (true, Some(target)) => format!(
@@ -878,7 +966,7 @@ fn draw_focus(
     let records = records(data, timer);
     let stats = Layout::horizontal([Constraint::Ratio(1, 2); 2])
         .spacing(1)
-        .split(dashboard[1]);
+        .split(dashboard[2]);
     stat(f, stats[0], "SESSIONS TODAY", records.len(), success, theme);
     let total_seconds: u64 = records.iter().map(|r| record_seconds(r)).sum();
     let duration_block = shell("FOCUS TIME TODAY", theme);
@@ -891,9 +979,9 @@ fn draw_focus(
         center(duration_inner, duration_inner.width, 1),
     );
     let block = shell("Today’s sessions · TickTick", theme);
-    let history_inner = block.inner(dashboard[2]);
+    let history_inner = block.inner(dashboard[3]);
     if data.wellness_error.is_some() || records.is_empty() {
-        f.render_widget(block, dashboard[2]);
+        f.render_widget(block, dashboard[3]);
         f.render_widget(
             Paragraph::new(if data.wellness_error.is_some() {
                 "History unavailable · r to retry"
@@ -936,7 +1024,7 @@ fn draw_focus(
                     .fg(accent)
                     .bold(),
             ),
-            dashboard[2],
+            dashboard[3],
             &mut TableState::default().with_selected(Some(selected.min(records.len() - 1))),
         );
     }

@@ -70,6 +70,9 @@ impl Timer {
         if let Some(task) = session.task {
             body["taskId"] = task.into();
         }
+        if !self.note.trim().is_empty() {
+            body["note"] = std::mem::take(&mut self.note).trim().into();
+        }
         self.uploads.push(FocusUpload {
             id: uuid::Uuid::new_v4().to_string(),
             body,
@@ -213,6 +216,14 @@ mod tests {
         assert_eq!(uploads[0].body["duration"], 80);
         assert_eq!(uploads[0].body["pauseDuration"], 30);
         assert_eq!(timer.seconds(), 0);
+    }
+    #[test]
+    fn note_goes_with_the_saved_session_only_once() {
+        let mut timer = running(true, 60);
+        timer.note_mut().push_str("Deep work ");
+        timer.reset(true);
+        assert_eq!(timer.ready_uploads()[0].body["note"], "Deep work");
+        assert!(timer.note_mut().is_empty());
     }
     #[test]
     fn retry_state_survives_restart_and_stays_with_original_account() {
